@@ -1,0 +1,146 @@
+ on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare www
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+          cat << 'EOF' >> www/index.html
+          <script>
+          (function() {
+            const origClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+              if (this.href && this.href.startsWith('blob:') && this.download && window.AndroidDownloader) {
+                const filename = this.download;
+                fetch(this.href).then(r => r.blob()).then(blob => {
+                  const reader = new FileReader();
+                  reader.onloadend = () => {
+                    window.AndroidDownloader.saveBase64(reader.result, filename);
+                  };
+                  reader.readAsDataURL(blob);
+                });
+                return;
+              }
+              return origClick.apply(this, arguments);
+            };
+          })();
+          </script>
+          EOF
+
+      - name: Build Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "ProCam Dark" "com.procam.dark2" --web-dir=www
+          npx cap add android
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" \/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/>\n    <uses-feature android:name="android.hardware.camera" \/>\n    <application/' $MANIFEST
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java")
+          cat << 'EOF' > $MAIN_ACT
+          package com.procam.dark2;
+          import android.Manifest;
+          import android.content.ContentValues;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.widget.Toast;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
+                      ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, new String[]{
+                          Manifest.permission.CAMERA,
+                          Manifest.permission.RECORD_AUDIO,
+                          Manifest.permission.WRITE_EXTERNAL_STORAGE
+                      }, 100);
+                  }
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public void saveBase64(String dataUrl, String filename) {
+                          try {
+                              String base64 = dataUrl.substring(dataUrl.indexOf(",") + 1);
+                              byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                              String mime = filename.endsWith(".mp4") ? "video/mp4" : (filename.endsWith(".webm") ? "video/webm" : "image/jpeg");
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                  ContentValues values = new ContentValues();
+                                  values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                                  values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                                  values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ProCam");
+                                  Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                                  if (uri != null) {
+                                      try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                                          out.write(bytes);
+                                      }
+                                  }
+                              } else {
+                                  File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ProCam");
+                                  if (!dir.exists()) dir.mkdirs();
+                                  try (FileOutputStream fos = new FileOutputStream(new File(dir, filename))) {
+                                      fos.write(bytes);
+                                  }
+                              }
+                              runOnUiThread(() -> Toast.makeText(MainActivity.this, "Сохранено в Загрузки/ProCam", Toast.LENGTH_SHORT).show());
+                          } catch (Exception e) {
+                              runOnUiThread(() -> Toast.makeText(MainActivity.this, "Ошибка: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                          }
+                      }
+                  }, "AndroidDownloader");
+                  this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          request.grant(request.getResources());
+                      }
+                  });
+              }
+          }
+          EOF
+          npx cap copy android
+
+      - name: Compile APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProCam-Dark-2-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
