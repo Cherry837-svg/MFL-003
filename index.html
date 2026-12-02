@@ -1281,5 +1281,28 @@ tsOverlay.textContent = formatNow();
 loadSettings();
 startCamera();
 </script>
+ <script>
+window.addEventListener('DOMContentLoaded', () => {
+    const fsBtn = document.getElementById('btn-fullscreen');
+    const topBar = document.querySelector('.top-bar');
+    // Ищем кнопку фонарика (по id или по тексту/иконке внутри кнопок)
+    const torchBtn = document.getElementById('btn-torch') || 
+                     document.getElementById('btn-flash') || 
+                     Array.from(document.querySelectorAll('button')).find(b => b !== fsBtn && (b.id.includes('torch') || b.id.includes('flash') || b.innerHTML.includes('🔦') || b.innerHTML.includes('path')));
+
+    if (fsBtn && torchBtn && topBar) {
+        // Переносим фонарик ровно на место кнопки полноэкранного режима
+        topBar.insertBefore(torchBtn, fsBtn);
+        // Сбрасываем лишнее позиционирование (если фонарик висел поверх экрана)
+        torchBtn.style.position = 'static';
+        torchBtn.style.margin = '0';
+        // Удаляем ненужную кнопку "На весь экран"
+        fsBtn.remove();
+    } else if (fsBtn) {
+        fsBtn.remove();
+    }
+});
+</script>
+
 </body>
 </html>
